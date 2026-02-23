@@ -81,8 +81,8 @@ See \code{\link{hierCredTweedie}} when you also want to estimate the p.
 }
 \examples{
 \donttest{
-data("dataCar")
-fit = hierCredGLM(Y ~ area + (1 | VehicleType / VehicleBody), dataCar, weights = w,
+data("tweedietraindata")
+fit = hierCredGLM(y ~ x1 + (1 | cluster / subcluster), tweedietraindata, weights = wt,
 p = 1.7)
 fit
 summary(fit)
