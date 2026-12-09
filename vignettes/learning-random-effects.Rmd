@@ -1,0 +1,461 @@
+---
+title: "Neural networks and boosted trees with random effects"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{Neural networks and boosted trees with random effects}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(collapse = TRUE, comment = "#>")
+library(actuaRE)
+```
+
+
+# Model and Scope
+
+## Interacting Random-Effects Embeddings
+
+By default, `neuralRE()` uses the interacting architecture of Richman and
+Wuthrich (2024). Using the notation of the introductory vignette, we extend
+the scalar random effect $U_j$ to a vector
+$\boldsymbol{U}_j\in\mathbb{R}^d$, with
+$\boldsymbol{U}_j\sim N(\boldsymbol{0},\tau^2 I_d)$, and use
+
+$$
+\log E[Y_{ijt}\mid\boldsymbol{U}_j]
+=f_\theta(\boldsymbol{x}_{ijt},\boldsymbol{U}_j)=\zeta_{ijt}.
+$$
+
+The network concatenates the contract covariates and embedding coordinates
+before the hidden layers. This allows the effect of a group to depend on
+the contract covariates, including opposite covariate effects in different
+groups. For two nested levels, the input contains both $\boldsymbol{U}_j$
+and $\boldsymbol{U}_{jk}$, with independent Gaussian priors having variances
+$\tau^2 I_d$ and $\nu^2 I_d$. `embedding.dim` specifies $d$; `prior.var`
+specifies the variance of each coordinate. The orientation of the embedding
+is not identifiable. Individual coordinates therefore have no direct
+interpretation as log-rate shifts or multiplicative relativities.
+
+| `architecture` | Processing before the contract-covariate network |
+|---------------|--------------------------------------------------|
+| `"interacting"` | Concatenate each level's embedding with the covariates |
+| `"hierarchical"` | Sum nested embeddings, then concatenate with covariates |
+| `"rnn"` | Process the ordered hierarchy with a bias-free tanh RNN; flatten all states |
+| `"transformer"` | Process the hierarchy using self-attention and residual feed-forward layers |
+| `"additive"` | Separate scalar random intercepts, described below |
+
+The Transformer uses tanh query/key/value projections with layer normalization,
+learned attention scaling, a residual attention connection, and a pre-normalized
+tanh feed-forward block with another residual connection, following the reference
+network's layout. Its feed-forward width is the first `control$hidden` width.
+All embedding variants then use configurable tanh hidden layers and a linear
+log-rate output; default widths are `c(20, 15, 10)`. Transformers require $d\ge2$.
+The RNN, Transformer and hierarchical variants require nested grouping terms.
+`(1 | cluster / branch / detail)` supports three nested levels. Interacting
+networks also support independent categorical terms such as
+`(1 | occupation) + (1 | vehicle_type)`.
+
+The implementation follows the architectures and regularization objectives
+in the paper, with some differences in training. It uses CPU Torch with Adam;
+the authors use Keras/TensorFlow with Nadam. Noise is resampled during
+training, and checkpoints are selected using the training objective. The
+reference code fixes one noise vector per record and selects checkpoints on
+validation data. The authors' data preparation, sample splits and ensembles
+of ten networks are not included, so the fitted results will differ from
+those reported in the paper.
+
+## Scalar Additive Option and Boosting
+
+We retain the notation of `vignette("actuaRE")`: $Z_{ijt}$ is total claim
+cost or count, $w_{ijt}>0$ is exposure, and $Y_{ijt}=Z_{ijt}/w_{ijt}$ is
+loss cost or frequency. The log-link model is
+
+$$
+\log E[Y_{ijt}\mid U_j]=f_\theta(\boldsymbol{x}_{ijt})+U_j=\zeta_{ijt},
+\qquad U_j\overset{\mathrm{iid}}\sim N(0,\tau^2).
+$$
+
+Thus $f_\theta$ replaces the introductory vignette's
+$\mu+\boldsymbol{x}_{ijt}^{\top}\boldsymbol{\beta}$, including the intercept.
+`neuralRE(architecture = "additive")` uses a feed-forward network;
+`boostingRE()` uses boosted trees. Both use the scalar additive model above.
+The random effect is additive on the log scale: $\exp(U_j)$ is the
+multiplicative rate relativity, not $U_j$. A centered Gaussian prior does not
+imply $E[\exp(U_j)]=1$; it equals $\exp(\tau^2/2)$.
+
+For two nested levels, the corresponding model is
+
+$$
+\log E[Y_{ijkt}\mid U_j,U_{jk}]
+=f_\theta(\boldsymbol{x}_{ijkt})+U_j+U_{jk},
+\quad U_j\sim N(0,\tau^2),\quad U_{jk}\sim N(0,\nu^2),
+$$
+
+with independent prior effects. Use `y ~ x + (1 | cluster / branch)` and
+`prior.var = c(tau2, nu2)`. Branch keys include the parent cluster, so labels
+can be reused in different clusters. Crossed scalar effects and random slopes
+are not supported. Grouping factors cannot also enter the fixed predictor.
+
+The additive models use the objectives in Sections 2.3--2.5 of the paper,
+restricted to scalar intercepts. Combining these estimators with boosted
+trees is an extension of the paper's approach. Unlike the embedding network,
+the boosted model has a group effect that is constant across contract profiles
+on the log scale.
+
+# Exposure and Loss
+
+Both functions use a log link and variance power $p=1$ (Poisson) or
+$1<p<2$ (compound Poisson--Gamma Tweedie). The conditional variance is
+$\phi E[Y\mid U]^p/w$, with fixed dispersion $\phi$ supplied as `dispersion`.
+Standard Poisson likelihood uses $\phi=1$. The variance power is supplied as
+`p`, not estimated.
+
+Define the loss, omitting data-only terms, by
+
+$$
+\ell_p(y,\zeta)=
+\begin{cases}
+\exp(\zeta)-y\zeta,&p=1,\\
+\displaystyle\frac{\exp((2-p)\zeta)}{2-p}
+-\frac{y\exp((1-p)\zeta)}{1-p},&1<p<2.
+\end{cases}
+$$
+
+This is half the unit deviance up to response-only constants. Multiplying the
+negative log likelihood by $\phi$ gives $\sum_{ijt}w_{ijt}\ell_p(Y_{ijt},\zeta_{ijt})$.
+`history$objective` reports this loss, which can be negative because the
+data-only terms are omitted. Embedding models report the average over records;
+scalar models report the total. The reported values are therefore on different
+scales.
+
+For frequency, supply `y = claim_count / exposure` and `weights = exposure`.
+Predictions are rates; multiply by future exposure for expected claim counts.
+Adding `offset(log(exposure))` to this formulation would count exposure twice.
+Formula offsets can be used for other known log-scale
+adjustments. Responses must be finite and nonnegative, with at least one
+positive value; exposures must be finite and strictly positive. Missing
+values produce an error; observations are not dropped automatically.
+
+# Random-Effect Estimation
+
+The scalar formulas below also specify each embedding coordinate's prior
+penalty. For vector embeddings replace $U_j^2$ by
+$\|\boldsymbol{U}_j\|^2=\sum_{a=1}^d U_{ja}^2$, and evaluate the data loss
+at the interacting predictor $f_\theta(\boldsymbol{x}_{ijt},\boldsymbol{U}_j)$.
+For Gaussian mean field use independent coordinates
+$q(U_{ja})=N(m_{ja},s_{ja}^2)$ and sum each penalty bracket over $a$ and $j$.
+For nested models sum separate penalties for all levels, using $\tau^2$,
+$\nu^2$, etc. for their respective priors. `ranef()` returns embedding means
+as `U1`, `U2`, etc. and fitted noise standard deviations as `sd1`, `sd2`, etc.
+
+## MAP: Gaussian Ridge Regularization
+
+With `method = "map"`, minimize
+
+$$
+Q_{\mathrm{MAP}}(\theta,\{U_j\})=
+\sum_{ijt}w_{ijt}\ell_p(Y_{ijt},f_\theta(\boldsymbol{x}_{ijt})+U_j)
++\lambda\sum_j U_j^2,
+\qquad \lambda=\frac{\phi}{2\tau^2}.
+$$
+
+The fitted $\widehat U_j$ is a posterior mode conditional on the fitted
+predictor, not a posterior mean. Sparse groups receive more shrinkage relative
+to their data contribution. If $W_j=\sum_{it}w_{ijt}$, the equivalent
+record-level regularizer inside the exposure-weighted sum is
+$\lambda U_j^2/W_j$. Summing over records gives one prior penalty per group.
+Neither $\tau^2$ nor $\phi$ is estimated automatically; `prior.var` is chosen
+by the user, for example through validation, rather than estimated by moments.
+
+## Variational Bayes: Gaussian Mean Field
+
+With `method = "vb"`, approximate the posterior by independent factors
+$q(U_j)=N(m_j,s_j^2)$ and minimize the negative evidence lower bound,
+multiplied by $\phi$:
+
+$$
+Q_{\mathrm{VB}}(\theta,m,s^2)=
+\sum_{ijt}w_{ijt}E_q[\ell_p(Y_{ijt},f_\theta(\boldsymbol{x}_{ijt})+U_j)]
++\lambda\sum_j\left[m_j^2+s_j^2-\tau^2
+-\tau^2\log\left(\frac{s_j^2}{\tau^2}\right)\right].
+$$
+
+The second term is $\phi$ times the Gaussian KL divergence to the prior.
+`ranef()` returns $m_j$ as `U` and $s_j$ as `sd`. These are approximate
+posterior quantities conditional on the learned predictor and fixed tuning
+parameters. Mean field cannot represent posterior dependence between effects,
+including dependence between parent and child effects.
+
+## Ad-Hoc Stochastic Regularization
+
+With `method = "ad_hoc"`, use the same expected loss but replace the VB
+regularizer by
+
+$$
+\lambda\sum_j\left[m_j^2+\frac{(s_j^2-\tau^2)^2}{2\tau^2}\right].
+$$
+
+This replaces $s_j^2-\tau^2-\tau^2\log(s_j^2/\tau^2)$ by its quadratic
+expansion around $s_j^2=\tau^2$. The fitted $s_j$ is an optimized noise scale;
+it has no posterior standard deviation or confidence-interval interpretation.
+The method is unrelated to a Buhlmann--Straub credibility update.
+
+## Unregularized Benchmark
+
+`method = "none"` removes the prior penalty and stochastic noise. It is a
+no-pooling benchmark, not an estimated random-effects distribution. Sparse
+groups can overfit, and zero-claim groups can drive log effects towards minus
+infinity. Scalar additive models use numerical bounds; embedding parameters
+are not bounded, and a non-finite objective stops the fit. In the scalar model,
+the intercept and unpenalized group effects are identifiable only through their
+sum; the separate estimates have no unique interpretation.
+
+## Exact Gaussian Expectations
+
+Unlike general embedding networks, the additive log-link specification allows
+analytic expectations. If $\zeta=a+U$, $U\sim N(m,s^2)$, then
+
+$$
+E_q[\exp(c\zeta)]=\exp(c(a+m)+c^2s^2/2).
+$$
+
+Substitute $c=1$ for Poisson or $c=2-p$ and $c=1-p$ for Tweedie into the
+loss above. For nested effects, add the means and variances of the independent
+Gaussian factors. This gives an analytic expected likelihood within the
+mean-field family, although the variational posterior remains an approximation.
+Each grouping term has its own prior variance and penalty.
+
+# Learners and Optimization
+
+## Joint Training of Embeddings
+
+Install `torch` and run `torch::install_torch(type = "cpu")` once to install
+its runtime. The embedding models jointly optimize all network parameters,
+embedding means and, for VB/ad-hoc fitting, log standard deviations. They use
+minibatch Adam and Gaussian reparameterization
+$U_{ja}=m_{ja}+s_{ja}\epsilon_{ja}$ with standard normal noise. At training
+time, independent record-level samples give unbiased estimates of the
+expected sum of losses; prediction instead shares each sampled embedding
+across records in the same group.
+
+`control$batch_size` defaults to 1024, `learning_rate` to 0.001,
+`mc_samples` to 1 and `initial.sd` to 0.01. The last initializes $s_{ja}$;
+it is not the prior standard deviation. Fixed-effect model columns are
+standardized with training statistics. Embedding tables use group indices,
+not high-cardinality one-hot columns, but the contract design is dense.
+
+For record $(i,j,t)$, the prior bracket is weighted by
+$w_{ijt}/W_j$ inside the minibatch objective, where $W_j$ is computed over
+the entire training sample. This counts the penalty once per group across
+a full pass, regardless of record count or exposure, and gives unbiased
+minibatch estimates. Batch objectives are averaged over records, not divided
+by total exposure. `control$penalized` can be a logical vector per grouping
+term; `c(FALSE, TRUE, TRUE)` gives a deterministic unregularized top-level
+embedding and regularized lower levels, as in the supplied reference example.
+
+Each epoch is monitored using a fixed random stream and `monitor_samples=8`
+draws per record for stochastic methods. The best monitored checkpoint is
+restored. Training stops after `patience=20` epochs without improvement larger
+than `epsilon * (1 + abs(best_objective))`, or at `maxiter` epochs.
+`Converged` indicates that the patience criterion was reached; it does not
+establish stationarity or global optimality. `best.epoch` identifies the
+selected checkpoint. The monitored objective is a Monte Carlo estimate and
+can fluctuate. Since monitoring uses the training data, separate validation
+data are needed to select the architecture, layer widths, embedding dimension
+and prior variances.
+
+## Scalar Additive Training
+
+`neuralRE(architecture = "additive")` uses `nnet::nnet()`, with one sigmoid
+hidden layer and a linear log-rate output. Fixed-effect model-matrix columns are centered
+and scaled using training statistics. The network is updated by IRLS using
+the expected loss gradient and curvature; backtracking accepts only a
+non-increasing objective. `control = list(size = 10, maxit = 50)` controls
+hidden width and the iterations per network proposal. `rang` controls initial
+weights; `MaxNWts` bounds the number of network weights. Neural inputs are
+dense, so factors with many levels can require substantial memory.
+
+`boostingRE()` uses `xgboost::xgb.train()`, CPU histogram trees and sparse
+fixed-effect matrices. It supplies analytic expected-loss gradients and
+positive Hessians, rather than fitting trees to log responses. Random-effect
+grouping factors use integer indices and group summaries, not one-hot columns.
+The sparse design and histogram algorithm reduce memory use for large
+portfolios, but the training data must still fit in memory. An out-of-core
+interface is not provided. Group storage grows linearly with the number of
+observations and groups.
+
+`control$nrounds` specifies the number of trees in each outer-iteration proposal.
+The tree-fitting controls are `eta`, `max_depth`,
+`min_child_weight`, `subsample`, `colsample_bytree`, `lambda`, `alpha` and
+`max_bin` through `control`. Here `lambda` and `alpha` penalize tree weights,
+not random effects. Only non-increasing objective proposals are retained.
+
+After updating the scalar model's network or trees, the group means and,
+for stochastic methods, log variances are optimized by L-BFGS-B using
+group-aggregated quantities.
+At most 100 optimizer iterations are used per grouping term and outer step.
+Means are bounded to $[-30,30]$ and log variances to $[-20,5]$. These bounds
+are numerical safeguards. A TRUE value of `boundary` indicates that the
+scaling or tuning choices may need revision. Inner convergence codes are
+stored in `fit$effects`.
+
+Their outer loop stops when
+$|Q_r-Q_{r-1}|/(1+|Q_{r-1}|)<\texttt{epsilon}$, or reaches `maxiter`.
+Convergence can be assessed from `history`, `Converged`, the inner optimizer
+codes and sensitivity to initialization. A flat objective alone does not
+establish stationarity or global optimality. These models do not create a
+validation split or use automatic early stopping. Validation should reflect
+the prediction task: future observations within known clusters and observations
+from new clusters call for different sample splits. Hyperparameter selection
+should remain separate from the final test sample.
+
+# Reproducible Example
+
+The following simulated portfolio illustrates fitting and prediction.
+The functions set a local RNG configuration and restore the caller's RNG
+configuration and state, including on failure. Torch and XGBoost use one CPU
+thread; Torch RNG state and thread count are restored. Embedding marginal
+predictions use a separate explicit seed and restore the caller's state.
+Scalar additive predictions require no draws. Repeated fits with the same
+data, seed, controls and software reproduce the same results. Results may
+differ across R, backend, BLAS, compiler or platform versions, so a reproducible
+analysis should retain the data, fitted model and `sessionInfo()`.
+
+```{r data}
+set.seed(2024)
+portfolio = data.frame(
+  x = runif(240, -1, 1),
+  cluster = rep(sprintf("cluster%02d", 1:12), each = 20),
+  exposure = runif(240, 0.5, 2)
+)
+trueU = rnorm(12, sd = 0.35)
+portfolio$count = rpois(nrow(portfolio), portfolio$exposure *
+  exp(-0.2 + 0.6 * portfolio$x + trueU[match(portfolio$cluster, unique(portfolio$cluster))]))
+portfolio$y = portfolio$count / portfolio$exposure
+```
+
+The examples use the optional packages `torch` (with its CPU runtime) and
+`xgboost`. Fitted parameters are stored as R arrays and can be saved and
+restored with `saveRDS()`/`readRDS()`. Predictions from a saved embedding model
+on new data require the Torch runtime.
+
+```{r neural, eval=requireNamespace("torch", quietly=TRUE) && tryCatch({torch::torch_tensor(0); TRUE}, error=function(e) FALSE)}
+nn = neuralRE(y ~ x + (1 | cluster), portfolio, weights = exposure,
+  method = "vb", prior.var = 0.35^2, seed = 42,
+  architecture = "interacting", embedding.dim = 2, maxiter = 60,
+  control = list(hidden = c(8, 6), batch_size = 120, learning_rate = 0.01))
+summary(nn)
+head(ranef(nn)[[1]])
+nnAgain = neuralRE(y ~ x + (1 | cluster), portfolio, weights = exposure,
+  method = "vb", prior.var = 0.35^2, seed = 42,
+  architecture = "interacting", embedding.dim = 2, maxiter = 60,
+  control = list(hidden = c(8, 6), batch_size = 120, learning_rate = 0.01))
+stopifnot(identical(fitted(nn), fitted(nnAgain)))
+nn$reproducibility
+futureNN = portfolio[1:3, c("x", "cluster", "exposure")]
+futureNN$cluster[3] = "new-cluster"
+predict(nn, futureNN, marginal = TRUE, nsim = 100, seed = 2024)
+```
+
+In the next example, the rate increases with the covariate in one group and
+decreases in the other. The embedding model can represent this interaction;
+a scalar random intercept cannot.
+
+```{r interactions, eval=requireNamespace("torch", quietly=TRUE) && tryCatch({torch::torch_tensor(0); TRUE}, error=function(e) FALSE)}
+slopes = expand.grid(x = seq(-1, 1, length.out = 30), cluster = c("a", "b"))
+slopes$y = exp(ifelse(slopes$cluster == "a", 2, -2) * slopes$x)
+interactionFit = neuralRE(y ~ x + (1 | cluster), slopes, prior.var = 10,
+  seed = 12, maxiter = 300, control = list(hidden = c(8, 6),
+  batch_size = 60, learning_rate = 0.02, patience = 60))
+comparison = expand.grid(x = c(-0.8, 0.8), cluster = c("a", "b"))
+comparison$rate = predict(interactionFit, comparison)
+comparison
+stopifnot(comparison$rate[2] > comparison$rate[1],
+          comparison$rate[4] < comparison$rate[3])
+```
+```{r}
+if (requireNamespace("xgboost", quietly = TRUE)) {
+  trees = boostingRE(y ~ x + (1 | cluster), portfolio, weights = exposure,
+    method = "vb", prior.var = 0.35^2, seed = 42,
+    maxiter = 100, epsilon = 1e-3,
+    control = list(nrounds = 5, max_depth = 2, eta = 0.05))
+  summary(trees)
+  head(trees$history)
+  trees$reproducibility
+}
+
+```
+
+
+Change only `method` to `"map"`, `"ad_hoc"` or `"none"` to compare methods.
+For Tweedie loss-cost data, retain rate responses and exposure weights and
+set, for example, `p = 1.5`. The tuning parameters used here are illustrative.
+
+# Predictions and Portfolio Balance
+
+For interacting networks, default prediction is
+$\exp(f_\theta(\boldsymbol{x}_{ijt},\boldsymbol{m}_j))$, or the corresponding
+MAP embedding. With `marginal=TRUE`, draw complete embedding vectors and
+average the resulting rates, using `nsim` draws and the prediction `seed`.
+This estimates $E_q[\exp(f_\theta(\boldsymbol{x}_{ijt},\boldsymbol{U}_j))]$;
+it is generally neither the plug-in rate nor a half-variance adjustment.
+The same group vector is shared across its records within a prediction draw.
+Unseen groups use zero embedding vectors by default and independent Gaussian
+priors under integration. Known parents retain their fitted embeddings when
+children are new. MAP/none have no fitted uncertainty for known embeddings;
+integration for unseen groups relies on the specified prior.
+`re.form=NA` sets all embeddings to zero, or integrates all under their priors
+when marginal prediction is requested.
+
+For the scalar additive network and the boosted model, the following analytic
+formulas still apply.
+
+Default prediction plugs in group means: $\widehat Y=\exp(f_\theta+\widehat U_j)$
+for MAP or $\widehat Y=\exp(f_\theta+m_j)$ for VB and ad-hoc fitting.
+This is the zero-noise prediction used in the supplied reference scripts.
+`fitted()` is identical to default training prediction.
+
+With `marginal = TRUE`, prediction instead returns
+$\exp(f_\theta+m_j+s_j^2/2)$. This is a variational posterior predictive mean
+for VB and an average over optimized noise for ad-hoc fitting. MAP and `none`
+do not estimate group uncertainty: known groups contribute zero variance.
+
+Unseen groups have mean zero. With `marginal = TRUE`, their variance is
+`prior.var`, using the chosen prior, not an estimated posterior variance.
+For `none`, this variance is supplied by the user rather than inferred from
+the fit. A new branch in a known cluster retains the cluster
+effect and uses zero branch mean. `re.form = NA` excludes all fitted effects;
+combining it with `marginal = TRUE` integrates all effects under their priors.
+Unknown ordinary fixed-factor levels are rejected. `type = "link"` returns
+the logarithm of the requested rate, including any half-variance adjustment.
+
+```{r predictions, eval=requireNamespace("xgboost", quietly=TRUE)}
+future = portfolio[1:3, c("x", "cluster", "exposure")]
+future$cluster[3] = "new-cluster"
+data.frame(
+  plugInRate = predict(trees, future),
+  integratedRate = predict(trees, future, marginal = TRUE),
+  expectedCount = future$exposure * predict(trees, future, marginal = TRUE)
+)
+BalanceProperty(trees)
+```
+
+The models do not apply an automatic balance correction. For a VB fit,
+plug-in predictions need not satisfy the balance property. The introductory
+vignette's ratio $\alpha=\sum wY/\sum w\widehat Y$ should be calculated for
+the prediction convention used in the analysis. Multiplying rates by a
+training-calibrated $\alpha$ is a separate calibration step after fitting.
+`adjustIntercept()`, `fixef()` and `plotRE()` do not support these objects.
+Use `ranef()` for latent embedding coordinates (or scalar log effects), and
+`BalanceProperty()` for the portfolio balance diagnostic.
+
+```{r session}
+sessionInfo()
+```
+
+# Reference
+
+Richman, R. and Wuthrich, M.V. (2024). High-cardinality categorical covariates
+in network regressions. *Japanese Journal of Statistics and Data Science*,
+7, 921--965. <https://doi.org/10.1007/s42081-024-00243-4>.

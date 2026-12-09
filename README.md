@@ -24,6 +24,31 @@ vignette("actuaRE")
 ```
 or via the [homepage](https://bavodc.github.io/websiteactuaRE/articles/actuaRE.html) of the package.
 
+### Neural Networks and Boosted Trees
+
+`neuralRE()` fits log-link Poisson or Tweedie models with jointly trained
+multidimensional random-effects embeddings following Richman and Wuthrich (2024).
+Architectures include interacting embeddings, hierarchical summation, recurrent
+processing and Transformer attention. All support MAP, Gaussian variational
+Bayes, ad-hoc stochastic regularization and an unregularized benchmark.
+`boostingRE()` combines sparse XGBoost histogram trees with scalar random
+intercepts and the same estimation objectives.
+
+Install the optional `torch` backend and its runtime (`torch::install_torch()`)
+for embedding networks, or `xgboost` for boosting. The earlier scalar neural
+model remains available as `architecture = "additive"` using `nnet`.
+Fits retain seed, backend versions and convergence
+history. Exposure weights apply to rate responses, not raw claim totals.
+See the [learning-model guide](vignettes/learning-random-effects.Rmd) or run
+`vignette("learning-random-effects", package = "actuaRE")` for equations,
+prediction conventions, limitations and reproducible examples.
+
+```r
+fit = neuralRE(y ~ x1 + (1 | cluster / subcluster), tweedietraindata,
+  weights = wt, p = 1.5, architecture = "interacting", embedding.dim = 2,
+  method = "vb", seed = 42, control = list(hidden = c(20, 15, 10)))
+```
+
 ## Citation
 If you use this package, please cite:
 
