@@ -225,11 +225,18 @@
 #' @details The default neural model concatenates multidimensional embeddings
 #'   with the covariates before configurable tanh hidden layers. Hierarchical,
 #'   RNN and Transformer variants follow the supplied paper's network structures.
+#'   Embedding coordinates are not scale-identified separately from the network
+#'   weights, which are not regularized. In the interacting and hierarchical
+#'   architectures, shrinking embeddings while increasing first-layer weights
+#'   can preserve predictions and reduce the MAP penalty. Treat prior.var as a
+#'   tuning parameter, not an interpretable or estimated variance component.
 #'   Joint minibatch Adam optimization uses Gaussian reparameterization for VB
 #'   and ad-hoc fitting. Fixed-noise Monte Carlo monitoring selects the best epoch;
 #'   patience counts epochs without meaningful monitored improvement. This is
 #'   training-objective monitoring, not held-out validation. Checkpoint arrays
 #'   can be saved using saveRDS, without retaining live Torch pointers.
+#'   Embedding \code{control$penalized} defaults to TRUE for every term; set
+#'   the outermost term to FALSE when matching the reference setup.
 #'   architecture='additive' retains nnet's scalar random-intercept model.
 #'   Boosting uses CPU XGBoost histogram trees with custom expected-loss
 #'   gradients, sparse fixed-effect inputs and one thread. Random effects are

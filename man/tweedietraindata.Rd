@@ -6,8 +6,7 @@
   Simulated data sets to illustrate the package functionality
 }
 \description{
-  Both the \code{tweedietraindata} and \code{tweedietestdata} dataframe are synthetically generated data sets to illustrate the functionality of the package.
-  The \code{tweedietraindata} has 250 000 observations and the \code{tweedietestdata} has 250 000 observations. The same settings were used to generate both data sets.
+  Both \code{tweedietraindata} and \code{tweedietestdata} are synthetic data sets to illustrate the package functionality. Each has 1,250 observations: 50 sampled observations from each of 25 subclusters nested in five clusters. The same generation settings were used for both data sets.
 }
 \usage{
   data(tweedietraindata)
@@ -16,6 +15,7 @@
 \format{
   \describe{
     \item{\code{y}}{the tweedie distributed outcome variable}
+    \item{\code{wt}}{a positive observation weight, generated independently as a uniform random variable on (0, 1)}
     \item{\code{cluster}}{the cluster}
     \item{\code{subcluster}}{the subcluster nested within cluster}
     \item{\code{x1}}{covariate 1}

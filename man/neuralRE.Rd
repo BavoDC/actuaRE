@@ -70,6 +70,11 @@ The default neural model generalizes the vignette's scalar \eqn{U_j} to
 \deqn{\log E[Y_{ijt}|\boldsymbol{U}_j]=f_\theta(x_{ijt},\boldsymbol{U}_j).}
 Embedding coordinates interact with contract covariates inside the network;
 they are not additive log-rate shifts or directly exponentiable relativities.
+The embedding scale is not separately identified from the network weights,
+which are not regularized. In the interacting and hierarchical architectures,
+shrinking embeddings while increasing first-layer weights can preserve
+predictions and reduce the MAP penalty. Treat \code{prior.var} as a tuning
+parameter, not an interpretable or estimated variance component.
 Nested models use separate vectors for each level. The hierarchical, recurrent
 and Transformer processing follows the structures in the authors' reference
 network definitions. CPU Torch and Adam are used instead of Keras and Nadam;
@@ -111,7 +116,9 @@ total exposure, exactly counting the prior once per group in a full pass.
 \code{penalized} is logical, scalar or one value per grouping term. FALSE
 gives a deterministic unpenalized embedding for that term, as for the
 unregularized top-level variable in the reference code. Values are ordered
-outermost first for nested terms. \code{initial.sd} initializes noise scales;
+outermost first for nested terms. The default TRUE regularizes every term;
+set the outermost value to FALSE to match the reference setup when applicable.
+\code{initial.sd} initializes noise scales;
 it is not the prior standard deviation. Unpenalized terms have zero fitted
 noise variance. No fixed numerical bounds are imposed on embedding parameters;
 non-finite objectives cause an error rather than returning a corrupted model.

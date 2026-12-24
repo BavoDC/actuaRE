@@ -36,6 +36,12 @@ $\tau^2 I_d$ and $\nu^2 I_d$. `embedding.dim` specifies $d$; `prior.var`
 specifies the variance of each coordinate. The orientation of the embedding
 is not identifiable. Individual coordinates therefore have no direct
 interpretation as log-rate shifts or multiplicative relativities.
+The embedding scale is also not identified separately from the unregularized
+network weights. In the interacting and hierarchical architectures, shrinking
+the embeddings and increasing the first-layer weights can preserve predictions
+while reducing the MAP penalty. Accordingly, `prior.var` is a tuning parameter,
+not an interpretable or estimated random-effect variance; results should be
+validated for each architecture and embedding dimension.
 
 | `architecture` | Processing before the contract-covariate network |
 |---------------|--------------------------------------------------|
@@ -253,6 +259,8 @@ minibatch estimates. Batch objectives are averaged over records, not divided
 by total exposure. `control$penalized` can be a logical vector per grouping
 term; `c(FALSE, TRUE, TRUE)` gives a deterministic unregularized top-level
 embedding and regularized lower levels, as in the supplied reference example.
+The default is `TRUE` for all terms, so set the first value to `FALSE` when
+reproducing that reference configuration.
 
 Each epoch is monitored using a fixed random stream and `monitor_samples=8`
 draws per record for stochastic methods. The best monitored checkpoint is
